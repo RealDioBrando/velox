@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+#include <atomic>
+
 #include "velox/exec/HashTable.h"
 #include "velox/common/base/AsyncSource.h"
 #include "velox/common/base/Exceptions.h"
@@ -50,6 +52,13 @@ using RowKeysHook = bool (*)(
     uint64_t algo_tag,
     uint64_t* hashes);
 
+// Algorithm tag passed to the hooks. Values are part of the seam ABI:
+// the plugin and the engine must agree on their meaning. kXXH3 selects
+// the micro-operator's XXH3 kernel.
+enum class KeyHashAlgo : uint64_t {
+  kXXH3 = 0,
+};
+
 namespace {
 std::atomic<HashKeysHook> hashKeysHook{nullptr};
 std::atomic<RowKeysHook> rowKeysHook{nullptr};
@@ -71,6 +80,32 @@ void omniSubOpSetHashKeysHook(HashKeysHook hook) {
 }
 void omniSubOpSetRowKeysHook(RowKeysHook hook) {
   setRowKeysHook(hook);
+}
+
+// Paired registration: the build (row-form) and probe (column-form) hooks
+// must be installed together. Registering only one side would let the
+// engine hash with the micro-operator on that side while the other side
+// falls back to native velox hashing — the same key would get different
+// hashes on build and probe, silently corrupting aggregation/join results.
+// Rejects mixed null/non-null pairs and leaves the previous state intact.
+// Returns 0 on success, -1 on a mismatched pair.
+int32_t omniSubOpSetHashKeysHooks(
+    HashKeysHook hashHook,
+    RowKeysHook rowHook,
+    HashKeysHook* prevHash,
+    RowKeysHook* prevRow) {
+  if ((hashHook == nullptr) != (rowHook == nullptr)) {
+    return -1;
+  }
+  const HashKeysHook previousHash = setHashKeysHook(hashHook);
+  const RowKeysHook previousRow = setRowKeysHook(rowHook);
+  if (prevHash != nullptr) {
+    *prevHash = previousHash;
+  }
+  if (prevRow != nullptr) {
+    *prevRow = previousRow;
+  }
+  return 0;
 }
 }
 
@@ -861,7 +896,7 @@ bool HashTable<ignoreNullKeys>::hashRows(
   if (hashMode_ == HashMode::kHash) {
     if (auto hook = rowKeysHook.load(std::memory_order_acquire)) {
       if (hook(rows.data(), (int64_t)rows.size(), rows_.get(),
-               (int32_t)hashers_.size(), 0 /* algo_tag: XXH3 */,
+               (int32_t)hashers_.size(), static_cast<uint64_t>(KeyHashAlgo::kXXH3),
                hashes.data())) {
         return true;
       }
@@ -2142,7 +2177,7 @@ void HashTable<ignoreNullKeys>::erase(folly::Range<char**> rows) {
   if (hashMode_ == HashMode::kHash) {
     if (auto hook = rowKeysHook.load(std::memory_order_acquire)) {
       if (hook(rows.data(), (int64_t)rows.size(), rows_.get(),
-               (int32_t)hashers_.size(), 0 /* algo_tag: XXH3 */,
+               (int32_t)hashers_.size(), static_cast<uint64_t>(KeyHashAlgo::kXXH3),
                hashes.data())) {
         eraseWithHashes(rows, hashes.data());
         return;
@@ -2300,7 +2335,7 @@ void HashTable<ignoreNullKeys>::prepareForGroupProbe(
   bool hashHooked = false;
   if (mode == BaseHashTable::HashMode::kHash) {
     if (auto hook = hashKeysHook.load(std::memory_order_acquire)) {
-      hashHooked = hook(hashers, rows, 0 /* algo_tag: XXH3 */, lookup.hashes.data());
+      hashHooked = hook(hashers, rows, static_cast<uint64_t>(KeyHashAlgo::kXXH3), lookup.hashes.data());
     }
   }
   if (!hashHooked) {
@@ -2354,7 +2389,7 @@ void HashTable<ignoreNullKeys>::prepareForJoinProbe(
   bool hashHooked = false;
   if (mode == BaseHashTable::HashMode::kHash) {
     if (auto hook = hashKeysHook.load(std::memory_order_acquire)) {
-      hashHooked = hook(hashers, rows, 0 /* algo_tag: XXH3 */, lookup.hashes.data());
+      hashHooked = hook(hashers, rows, static_cast<uint64_t>(KeyHashAlgo::kXXH3), lookup.hashes.data());
     }
   }
   if (!hashHooked) {

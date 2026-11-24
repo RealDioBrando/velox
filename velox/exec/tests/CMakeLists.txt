@@ -50,6 +50,7 @@ add_executable(
   HashJoinBridgeTest.cpp
   HashJoinTest.cpp
   HashPartitionFunctionTest.cpp
+  HashTableSeamTest.cpp
   HashTableTest.cpp
   LimitTest.cpp
   LocalPartitionTest.cpp
