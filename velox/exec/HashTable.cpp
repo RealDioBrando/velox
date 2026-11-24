@@ -28,6 +28,56 @@
 using facebook::velox::common::testutil::TestValue;
 
 namespace facebook::velox::exec {
+
+// ---------------------------------------------------------------------------
+// OmniSubOperator keyHasher micro-operator seam hooks.
+// These are neutral seams: a function pointer + setter, ~20 lines total.
+// The plugin registers at startup via registerUdf(); when no plugin is
+// loaded, behavior is identical to before (zero-overhead).
+// ---------------------------------------------------------------------------
+
+using HashKeysHook = bool (*)(
+    const std::vector<std::unique_ptr<VectorHasher>>& hashers,
+    const SelectivityVector& rows,
+    uint64_t algo_tag,
+    uint64_t* hashes);
+
+using RowKeysHook = bool (*)(
+    char* const* rows,
+    int64_t numRows,
+    const RowContainer* container,
+    int32_t numKeys,
+    uint64_t algo_tag,
+    uint64_t* hashes);
+
+namespace {
+std::atomic<HashKeysHook> hashKeysHook{nullptr};
+std::atomic<RowKeysHook> rowKeysHook{nullptr};
+} // namespace
+
+HashKeysHook setHashKeysHook(HashKeysHook hook) {
+  return hashKeysHook.exchange(hook, std::memory_order_acq_rel);
+}
+
+RowKeysHook setRowKeysHook(RowKeysHook hook) {
+  return rowKeysHook.exchange(hook, std::memory_order_acq_rel);
+}
+
+// Stable-name extern "C" wrappers so the plugin can resolve the setters
+// via dlsym without depending on C++ mangled names.
+extern "C" {
+void omniSubOpSetHashKeysHook(HashKeysHook hook) {
+  setHashKeysHook(hook);
+}
+void omniSubOpSetRowKeysHook(RowKeysHook hook) {
+  setRowKeysHook(hook);
+}
+}
+
+// ---------------------------------------------------------------------------
+// End OmniSubOperator seam hooks.
+// ---------------------------------------------------------------------------
+
 // static
 std::string BaseHashTable::modeString(HashMode mode) {
   switch (mode) {
@@ -801,6 +851,21 @@ bool HashTable<ignoreNullKeys>::hashRows(
           mixNormalizedKey(RowContainer::normalizedKey(rows[i]), sizeBits_);
     }
     return true;
+  }
+
+  // OmniSubOperator keyHasher micro-operator seam: try row-form hook.
+  // If hook handles all hashes, skip the per-column loop entirely.
+  // Raw pointer + count across the seam boundary (opDev-style, cf.
+  // xxhashRowKeysBatch): keeps folly::Range out of the function-pointer
+  // type and the plugin ABI.
+  if (hashMode_ == HashMode::kHash) {
+    if (auto hook = rowKeysHook.load(std::memory_order_acquire)) {
+      if (hook(rows.data(), (int64_t)rows.size(), rows_.get(),
+               (int32_t)hashers_.size(), 0 /* algo_tag: XXH3 */,
+               hashes.data())) {
+        return true;
+      }
+    }
   }
 
   for (int32_t i = 0; i < hashers_.size(); ++i) {
@@ -2073,6 +2138,18 @@ void HashTable<ignoreNullKeys>::erase(folly::Range<char**> rows) {
   raw_vector<uint64_t> hashes;
   hashes.resize(numRows);
 
+  // OmniSubOperator keyHasher micro-operator seam: try row-form hook.
+  if (hashMode_ == HashMode::kHash) {
+    if (auto hook = rowKeysHook.load(std::memory_order_acquire)) {
+      if (hook(rows.data(), (int64_t)rows.size(), rows_.get(),
+               (int32_t)hashers_.size(), 0 /* algo_tag: XXH3 */,
+               hashes.data())) {
+        eraseWithHashes(rows, hashes.data());
+        return;
+      }
+    }
+  }
+
   for (int32_t i = 0; i < hashers_.size(); ++i) {
     auto& hasher = hashers_[i];
     if (hashMode_ == HashMode::kHash) {
@@ -2218,14 +2295,24 @@ void HashTable<ignoreNullKeys>::prepareForGroupProbe(
 
   bool rehash = false;
   const auto mode = hashMode();
-  for (auto i = 0; i < hashers.size(); ++i) {
-    auto& hasher = hashers[i];
-    if (mode != BaseHashTable::HashMode::kHash) {
-      if (!hasher->computeValueIds(rows, lookup.hashes)) {
-        rehash = true;
+  // OmniSubOperator keyHasher micro-operator seam: try hook before loop.
+  // If hook handles all hashes, skip the per-column loop entirely.
+  bool hashHooked = false;
+  if (mode == BaseHashTable::HashMode::kHash) {
+    if (auto hook = hashKeysHook.load(std::memory_order_acquire)) {
+      hashHooked = hook(hashers, rows, 0 /* algo_tag: XXH3 */, lookup.hashes.data());
+    }
+  }
+  if (!hashHooked) {
+    for (auto i = 0; i < hashers.size(); ++i) {
+      auto& hasher = hashers[i];
+      if (mode != BaseHashTable::HashMode::kHash) {
+        if (!hasher->computeValueIds(rows, lookup.hashes)) {
+          rehash = true;
+        }
+      } else {
+        hasher->hash(rows, i > 0, lookup.hashes);
       }
-    } else {
-      hasher->hash(rows, i > 0, lookup.hashes);
     }
   }
 
@@ -2263,14 +2350,23 @@ void HashTable<ignoreNullKeys>::prepareForJoinProbe(
   lookup.reset(rows.end());
 
   const auto mode = hashMode();
-  for (auto i = 0; i < hashers.size(); ++i) {
-    auto& hasher = hashers[i];
-    if (mode != BaseHashTable::HashMode::kHash) {
-      auto& key = input->childAt(hasher->channel());
-      hashers_[i]->lookupValueIds(
-          *key, rows, lookup.scratchMemory, lookup.hashes);
-    } else {
-      hasher->hash(rows, i > 0, lookup.hashes);
+  // OmniSubOperator keyHasher micro-operator seam: try hook before loop.
+  bool hashHooked = false;
+  if (mode == BaseHashTable::HashMode::kHash) {
+    if (auto hook = hashKeysHook.load(std::memory_order_acquire)) {
+      hashHooked = hook(hashers, rows, 0 /* algo_tag: XXH3 */, lookup.hashes.data());
+    }
+  }
+  if (!hashHooked) {
+    for (auto i = 0; i < hashers.size(); ++i) {
+      auto& hasher = hashers[i];
+      if (mode != BaseHashTable::HashMode::kHash) {
+        auto& key = input->childAt(hasher->channel());
+        hashers_[i]->lookupValueIds(
+            *key, rows, lookup.scratchMemory, lookup.hashes);
+      } else {
+        hasher->hash(rows, i > 0, lookup.hashes);
+      }
     }
   }
 
