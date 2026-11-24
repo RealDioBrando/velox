@@ -174,8 +174,7 @@ struct ScopedHooks {
   }
   ~ScopedHooks() {
     gDecline = false;
-    EXPECT_EQ(
-        omniSubOpSetHashKeysHooks(nullptr, nullptr, nullptr, nullptr), 0);
+    EXPECT_EQ(omniSubOpSetHashKeysHooks(nullptr, nullptr, nullptr, nullptr), 0);
   }
 };
 
@@ -184,8 +183,7 @@ std::shared_ptr<memory::MemoryPool> rootPool() {
   // a second call here would replace the instance and leave VectorTestBase's
   // member pools attached to the destroyed manager (use-after-free at
   // fixture teardown).
-  return memory::MemoryManager::getInstance()->addLeafPool(
-      "HashTableSeamTest");
+  return memory::MemoryManager::getInstance()->addLeafPool("HashTableSeamTest");
 }
 
 } // namespace
@@ -216,7 +214,8 @@ class HashTableSeamTest : public ::testing::Test,
   }
 
   RowVectorPtr makeDoubleBatch(int32_t size, int32_t sequence) {
-    auto keys = BaseVector::create<FlatVector<double>>(DOUBLE(), size, pool_.get());
+    auto keys =
+        BaseVector::create<FlatVector<double>>(DOUBLE(), size, pool_.get());
     for (int32_t row = 0; row < size; ++row) {
       keys->set(row, static_cast<double>(sequence + row) + 0.5);
     }
@@ -318,7 +317,8 @@ TEST_F(HashTableSeamTest, decliningHooksFallBackToNative) {
     const auto fallback = runCycle();
     // Fallback runs native velox hashing end to end; output identical.
     EXPECT_EQ(fallback.distinctAfterInsert, static_cast<uint64_t>(kTableSize));
-    EXPECT_EQ(fallback.distinctAfterErase, static_cast<uint64_t>(kTableSize / 2));
+    EXPECT_EQ(
+        fallback.distinctAfterErase, static_cast<uint64_t>(kTableSize / 2));
     EXPECT_TRUE(fallback.reinsertStable);
     // Consulted but declined on both call sites.
     EXPECT_GT(gColumnCalls, 0);
@@ -331,12 +331,12 @@ TEST_F(HashTableSeamTest, decliningHooksFallBackToNative) {
 }
 
 TEST_F(HashTableSeamTest, pairedRegistrationRejectsMismatchedPair) {
-  const auto rc = omniSubOpSetHashKeysHooks(
-      &columnStubHook, nullptr, nullptr, nullptr);
+  const auto rc =
+      omniSubOpSetHashKeysHooks(&columnStubHook, nullptr, nullptr, nullptr);
   EXPECT_EQ(rc, -1);
   // State must be unchanged (both hooks null).
   {
-    ScopedHooks hooks;  // Registers a valid pair and unregisters it.
+    ScopedHooks hooks; // Registers a valid pair and unregisters it.
   }
 }
 

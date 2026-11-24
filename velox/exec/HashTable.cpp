@@ -16,7 +16,6 @@
 
 #include <atomic>
 
-#include "velox/exec/HashTable.h"
 #include "velox/common/base/AsyncSource.h"
 #include "velox/common/base/Exceptions.h"
 #include "velox/common/base/Portability.h"
@@ -24,6 +23,7 @@
 #include "velox/common/process/ProcessBase.h"
 #include "velox/common/process/TraceContext.h"
 #include "velox/common/testutil/TestValue.h"
+#include "velox/exec/HashTable.h"
 #include "velox/exec/OperatorUtils.h"
 #include "velox/vector/VectorTypeUtils.h"
 
@@ -895,9 +895,13 @@ bool HashTable<ignoreNullKeys>::hashRows(
   // type and the plugin ABI.
   if (hashMode_ == HashMode::kHash) {
     if (auto hook = rowKeysHook.load(std::memory_order_acquire)) {
-      if (hook(rows.data(), (int64_t)rows.size(), rows_.get(),
-               (int32_t)hashers_.size(), static_cast<uint64_t>(KeyHashAlgo::kXXH3),
-               hashes.data())) {
+      if (hook(
+              rows.data(),
+              (int64_t)rows.size(),
+              rows_.get(),
+              (int32_t)hashers_.size(),
+              static_cast<uint64_t>(KeyHashAlgo::kXXH3),
+              hashes.data())) {
         return true;
       }
     }
@@ -1038,11 +1042,12 @@ void HashTable<ignoreNullKeys>::parallelJoinBuild() {
   // The parallel table partitioning step.
   for (auto i = 0; i < numPartitions; ++i) {
     auto* table = getTable(i);
-    partitionSteps.push_back(std::make_shared<AsyncSource<bool>>(
-        [this, table, rawRowPartitions = rowPartitions[i].get()]() {
-          partitionRows(*table, *rawRowPartitions);
-          return std::make_unique<bool>(true);
-        }));
+    partitionSteps.push_back(
+        std::make_shared<AsyncSource<bool>>(
+            [this, table, rawRowPartitions = rowPartitions[i].get()]() {
+              partitionRows(*table, *rawRowPartitions);
+              return std::make_unique<bool>(true);
+            }));
     VELOX_CHECK(!partitionSteps.empty());
     buildExecutor_->add([driverCtx, step = partitionSteps.back()]() {
       ScopedDriverThreadContext scopedDriverThreadContext(driverCtx);
@@ -1065,11 +1070,12 @@ void HashTable<ignoreNullKeys>::parallelJoinBuild() {
   }
   std::vector<std::vector<char*>> overflowPerPartition(numPartitions);
   for (auto i = 0; i < numPartitions; ++i) {
-    buildSteps.push_back(std::make_shared<AsyncSource<bool>>(
-        [this, i, &overflowPerPartition, &rowPartitions]() {
-          buildJoinPartition(i, rowPartitions, overflowPerPartition[i]);
-          return std::make_unique<bool>(true);
-        }));
+    buildSteps.push_back(
+        std::make_shared<AsyncSource<bool>>(
+            [this, i, &overflowPerPartition, &rowPartitions]() {
+              buildJoinPartition(i, rowPartitions, overflowPerPartition[i]);
+              return std::make_unique<bool>(true);
+            }));
     VELOX_CHECK(!buildSteps.empty());
     buildExecutor_->add([driverCtx, step = buildSteps.back()]() {
       ScopedDriverThreadContext scopedDriverThreadContext(driverCtx);
@@ -1849,8 +1855,9 @@ void HashTable<ignoreNullKeys>::prepareJoinTable(
   buildExecutor_ = executor;
   otherTables_.reserve(tables.size());
   for (auto& table : tables) {
-    otherTables_.emplace_back(std::unique_ptr<HashTable<ignoreNullKeys>>(
-        dynamic_cast<HashTable<ignoreNullKeys>*>(table.release())));
+    otherTables_.emplace_back(
+        std::unique_ptr<HashTable<ignoreNullKeys>>(
+            dynamic_cast<HashTable<ignoreNullKeys>*>(table.release())));
   }
 
   // If there are multiple tables, we need to merge the 'columnHasNulls' flags
@@ -2176,9 +2183,13 @@ void HashTable<ignoreNullKeys>::erase(folly::Range<char**> rows) {
   // OmniSubOperator keyHasher micro-operator seam: try row-form hook.
   if (hashMode_ == HashMode::kHash) {
     if (auto hook = rowKeysHook.load(std::memory_order_acquire)) {
-      if (hook(rows.data(), (int64_t)rows.size(), rows_.get(),
-               (int32_t)hashers_.size(), static_cast<uint64_t>(KeyHashAlgo::kXXH3),
-               hashes.data())) {
+      if (hook(
+              rows.data(),
+              (int64_t)rows.size(),
+              rows_.get(),
+              (int32_t)hashers_.size(),
+              static_cast<uint64_t>(KeyHashAlgo::kXXH3),
+              hashes.data())) {
         eraseWithHashes(rows, hashes.data());
         return;
       }
@@ -2335,7 +2346,11 @@ void HashTable<ignoreNullKeys>::prepareForGroupProbe(
   bool hashHooked = false;
   if (mode == BaseHashTable::HashMode::kHash) {
     if (auto hook = hashKeysHook.load(std::memory_order_acquire)) {
-      hashHooked = hook(hashers, rows, static_cast<uint64_t>(KeyHashAlgo::kXXH3), lookup.hashes.data());
+      hashHooked = hook(
+          hashers,
+          rows,
+          static_cast<uint64_t>(KeyHashAlgo::kXXH3),
+          lookup.hashes.data());
     }
   }
   if (!hashHooked) {
@@ -2389,7 +2404,11 @@ void HashTable<ignoreNullKeys>::prepareForJoinProbe(
   bool hashHooked = false;
   if (mode == BaseHashTable::HashMode::kHash) {
     if (auto hook = hashKeysHook.load(std::memory_order_acquire)) {
-      hashHooked = hook(hashers, rows, static_cast<uint64_t>(KeyHashAlgo::kXXH3), lookup.hashes.data());
+      hashHooked = hook(
+          hashers,
+          rows,
+          static_cast<uint64_t>(KeyHashAlgo::kXXH3),
+          lookup.hashes.data());
     }
   }
   if (!hashHooked) {
