@@ -21,11 +21,14 @@ velox_add_library(
   ConcatWs.cpp
   DecimalArithmetic.cpp
   DecimalCompare.cpp
+  FusedMd5ConcatWs.cpp
   Hash.cpp
   In.cpp
   LeastGreatest.cpp
   MakeTimestamp.cpp
   Map.cpp
+  Md5Hook.cpp
+  Md5VectorFunction.cpp
   RegexFunctions.cpp
   Size.cpp
   String.cpp
