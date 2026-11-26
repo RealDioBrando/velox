@@ -35,6 +35,17 @@ velox_link_libraries(
   velox_aggregates
   velox_vector)
 
+if(VELOX_ENABLE_OMNI_SUBOP_SUM)
+  if(VELOX_MONO_LIBRARY)
+    set(OMNI_SUBOP_SUM_TARGET velox)
+  else()
+    set(OMNI_SUBOP_SUM_TARGET velox_functions_spark_aggregates)
+  endif()
+  target_compile_definitions(
+    ${OMNI_SUBOP_SUM_TARGET}
+    PRIVATE VELOX_ENABLE_OMNI_SUBOP_SUM=1)
+endif()
+
 if(${VELOX_BUILD_TESTING})
   add_subdirectory(tests)
 endif()

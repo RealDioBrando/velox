@@ -21,6 +21,7 @@ add_executable(
   CollectListAggregateTest.cpp
   CollectSetAggregateTest.cpp
   FirstAggregateTest.cpp
+  Int64SumIntegrationTest.cpp
   LastAggregateTest.cpp
   Main.cpp
   MinMaxAggregationTest.cpp

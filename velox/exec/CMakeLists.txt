@@ -11,10 +11,13 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+option(VELOX_ENABLE_OMNI_SUBOP_SUM "Enable the opt-in OmniSubOperator int64 SUM hook." OFF)
 velox_add_library(
   velox_exec
   AddressableNonNullValueList.cpp
   Aggregate.cpp
+  OmniSubOpAggregateHook.cpp
   AggregateCompanionAdapter.cpp
   AggregateCompanionSignatures.cpp
   AggregateFunctionRegistry.cpp

@@ -15,6 +15,16 @@
  */
 #include "velox/functions/sparksql/aggregates/SumAggregate.h"
 
+#include <type_traits>
+
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+#include "velox/common/base/Exceptions.h"
+#endif
+
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+#include "velox/exec/OmniSubOpAggregateSeam.h"
+#endif
+
 #include "velox/functions/lib/aggregates/SumAggregateBase.h"
 #include "velox/functions/sparksql/aggregates/DecimalSumAggregate.h"
 
@@ -25,6 +35,88 @@ namespace facebook::velox::functions::aggregate::sparksql {
 namespace {
 template <typename TInput, typename TAccumulator, typename ResultType>
 using SumAggregate = SumAggregateBase<TInput, TAccumulator, ResultType, true>;
+
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+// Only this specialization may enter the SUM micro-operator. The original
+// alias above remains the native implementation for every other SUM type.
+class Int64SumAggregate final
+    : public SumAggregateBase<int64_t, int64_t, int64_t, true> {
+  using Base = SumAggregateBase<int64_t, int64_t, int64_t, true>;
+
+ public:
+  explicit Int64SumAggregate(TypePtr resultType, bool useOmniSubOpSum)
+      : Base(std::move(resultType)), useOmniSubOpSum_{useOmniSubOpSum} {}
+
+  void addRawInput(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+    if (useOmniSubOpSum_) {
+      exec::OmniSubOpAggregateCall call{};
+      call.kind = exec::OmniSubOpAggregateKind::kSumRawGrouped;
+      call.groups = groups;
+      call.rows = &rows;
+      call.args = &args;
+      call.state_offset = this->offset_;
+      call.callbacks.context = this;
+      call.callbacks.is_initialized = [](void* context, char* group) {
+        return !static_cast<Int64SumAggregate*>(context)->isNull(group);
+      };
+      call.callbacks.mark_initialized = [](void* context, char* group) {
+        static_cast<Int64SumAggregate*>(context)->clearNull(group);
+      };
+
+      int32_t status = 0;
+      const auto result = exec::invokeAggregateSubOpHook(call, &status);
+      if (result == exec::OmniSubOpAggregateHookResult::kHandled) {
+        return;
+      }
+      if (result == exec::OmniSubOpAggregateHookResult::kFatal) {
+        VELOX_FAIL(
+            "OmniSubOperator int64 SUM failed with status {}", status);
+      }
+    }
+    Base::addRawInput(groups, rows, args, mayPushdown);
+  }
+
+  void addSingleGroupRawInput(
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+    if (useOmniSubOpSum_) {
+      exec::OmniSubOpAggregateCall call{};
+      call.kind = exec::OmniSubOpAggregateKind::kSumRawSingle;
+      call.single_group = group;
+      call.rows = &rows;
+      call.args = &args;
+      call.state_offset = this->offset_;
+      call.callbacks.context = this;
+      call.callbacks.is_initialized = [](void* context, char* state) {
+        return !static_cast<Int64SumAggregate*>(context)->isNull(state);
+      };
+      call.callbacks.mark_initialized = [](void* context, char* state) {
+        static_cast<Int64SumAggregate*>(context)->clearNull(state);
+      };
+
+      int32_t status = 0;
+      const auto result = exec::invokeAggregateSubOpHook(call, &status);
+      if (result == exec::OmniSubOpAggregateHookResult::kHandled) {
+        return;
+      }
+      if (result == exec::OmniSubOpAggregateHookResult::kFatal) {
+        VELOX_FAIL(
+            "OmniSubOperator int64 SUM failed with status {}", status);
+      }
+    }
+    Base::addSingleGroupRawInput(group, rows, args, mayPushdown);
+  }
+
+ private:
+  const bool useOmniSubOpSum_;
+};
+#endif
 
 TypePtr getDecimalSumType(const TypePtr& resultType) {
   if (resultType->isRow()) {
@@ -138,9 +230,15 @@ exec::AggregateRegistrationResult registerSum(
           core::AggregationNode::Step step,
           const std::vector<TypePtr>& argTypes,
           const TypePtr& resultType,
-          const core::QueryConfig& /*config*/)
+          const core::QueryConfig& config)
           -> std::unique_ptr<exec::Aggregate> {
         VELOX_CHECK_EQ(argTypes.size(), 1, "{} takes only one argument", name);
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+        const bool useOmniSubOpSum =
+            config.get<bool>("omni_subop.sum_enabled", false);
+#else
+        (void)config;
+#endif
         auto inputType = argTypes[0];
         switch (inputType->kind()) {
           case TypeKind::TINYINT:
@@ -157,8 +255,13 @@ exec::AggregateRegistrationResult registerSum(
               return constructDecimalSumAgg(
                   inputType, getDecimalSumType(resultType), resultType);
             }
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+            return std::make_unique<Int64SumAggregate>(
+                BIGINT(), useOmniSubOpSum);
+#else
             return std::make_unique<SumAggregate<int64_t, int64_t, int64_t>>(
                 BIGINT());
+#endif
           }
           case TypeKind::HUGEINT: {
             VELOX_CHECK(inputType->isLongDecimal());
