@@ -20,13 +20,25 @@
 #include "velox/exec/AggregationHook.h"
 #include "velox/functions/lib/CheckNestedNulls.h"
 #include "velox/functions/lib/aggregates/Compare.h"
+#include "velox/common/testutil/TestValue.h"
 #include "velox/functions/lib/aggregates/SimpleNumericAggregate.h"
 #include "velox/functions/lib/aggregates/SingleValueAccumulator.h"
 #include "velox/type/FloatingPointUtil.h"
+#ifdef VELOX_ENABLE_OMNI_SUBOP_MINMAX
+#include "adapters/velox/MinMaxBatch.h"
+#endif
 
 namespace facebook::velox::functions::aggregate {
 
 namespace {
+
+#ifdef VELOX_ENABLE_OMNI_SUBOP_MINMAX
+constexpr const char* kOmniSubOpMinMaxBeforeAdapter =
+    "facebook::velox::functions::aggregate::sparksql::MinMaxAggregate::beforeAdapter";
+constexpr const char* kOmniSubOpMinMaxAfterAdapter =
+    "facebook::velox::functions::aggregate::sparksql::MinMaxAggregate::afterAdapter";
+
+#endif
 
 template <typename T>
 struct MinMaxTrait : public std::numeric_limits<T> {};
@@ -38,8 +50,11 @@ class SimpleNumericMinMaxAggregate : public SimpleNumericAggregate<T, T, T> {
  public:
   explicit SimpleNumericMinMaxAggregate(
       TypePtr resultType,
-      TimestampPrecision precision)
-      : BaseAggregate(resultType), timestampPrecision_(precision) {}
+      TimestampPrecision precision,
+      bool useOmniSubOpMinMax = false)
+      : BaseAggregate(resultType),
+        useOmniSubOpMinMax_(useOmniSubOpMinMax),
+        timestampPrecision_(precision) {}
 
   int32_t accumulatorFixedWidthSize() const override {
     return sizeof(T);
@@ -93,6 +108,9 @@ class SimpleNumericMinMaxAggregate : public SimpleNumericAggregate<T, T, T> {
         });
   }
 
+ protected:
+  const bool useOmniSubOpMinMax_;
+
  private:
   const TimestampPrecision timestampPrecision_;
 };
@@ -104,14 +122,46 @@ class SimpleNumericMaxAggregate : public SimpleNumericMinMaxAggregate<T> {
  public:
   explicit SimpleNumericMaxAggregate(
       TypePtr resultType,
-      TimestampPrecision precision = TimestampPrecision::kMilliseconds)
-      : SimpleNumericMinMaxAggregate<T>(resultType, precision) {}
+      TimestampPrecision precision = TimestampPrecision::kMilliseconds,
+      bool useOmniSubOpMinMax = false)
+      : SimpleNumericMinMaxAggregate<T>(
+            resultType, precision, useOmniSubOpMinMax) {}
 
   void addRawInput(
       char** groups,
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_MINMAX
+    if constexpr (std::is_same_v<T, int64_t>) {
+      if (this->useOmniSubOpMinMax_) {
+        int32_t status = 0;
+        common::testutil::TestValue::adjust(
+            kOmniSubOpMinMaxBeforeAdapter, &status);
+        if (status == 0) {
+          status = omni::subop::velox::MinMaxRawBatch(
+            groups,
+            rows,
+            args,
+            this->offset_,
+            omni::subop::MIN_MAX_MAX,
+            [&](char* group) { return !this->isNull(group); },
+            [&](char* group) { this->clearNull(group); },
+            nullptr);
+          common::testutil::TestValue::adjust(
+              kOmniSubOpMinMaxAfterAdapter, &status);
+        }
+        if (status == omni::subop::SUM_OK) {
+          return;
+        }
+        if (status != omni::subop::SUM_INVALID_ARGUMENT &&
+            status != omni::subop::SUM_UNSUPPORTED) {
+          VELOX_FAIL(
+              "OmniSubOperator max kernel failed with status {}", status);
+        }
+      }
+    }
+#endif
     if constexpr (BaseAggregate::template kMayPushdown<T>) {
       if (!args[0]->type()->isDecimal()) {
         if (mayPushdown && args[0]->isLazy()) {
@@ -205,14 +255,46 @@ class SimpleNumericMinAggregate : public SimpleNumericMinMaxAggregate<T> {
  public:
   explicit SimpleNumericMinAggregate(
       TypePtr resultType,
-      TimestampPrecision precision = TimestampPrecision::kMilliseconds)
-      : SimpleNumericMinMaxAggregate<T>(resultType, precision) {}
+      TimestampPrecision precision = TimestampPrecision::kMilliseconds,
+      bool useOmniSubOpMinMax = false)
+      : SimpleNumericMinMaxAggregate<T>(
+            resultType, precision, useOmniSubOpMinMax) {}
 
   void addRawInput(
       char** groups,
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_MINMAX
+    if constexpr (std::is_same_v<T, int64_t>) {
+      if (this->useOmniSubOpMinMax_) {
+        int32_t status = 0;
+        common::testutil::TestValue::adjust(
+            kOmniSubOpMinMaxBeforeAdapter, &status);
+        if (status == 0) {
+          status = omni::subop::velox::MinMaxRawBatch(
+            groups,
+            rows,
+            args,
+            this->offset_,
+            omni::subop::MIN_MAX_MIN,
+            [&](char* group) { return !this->isNull(group); },
+            [&](char* group) { this->clearNull(group); },
+            nullptr);
+          common::testutil::TestValue::adjust(
+              kOmniSubOpMinMaxAfterAdapter, &status);
+        }
+        if (status == omni::subop::SUM_OK) {
+          return;
+        }
+        if (status != omni::subop::SUM_INVALID_ARGUMENT &&
+            status != omni::subop::SUM_UNSUPPORTED) {
+          VELOX_FAIL(
+              "OmniSubOperator min kernel failed with status {}", status);
+        }
+      }
+    }
+#endif
     if constexpr (BaseAggregate::template kMayPushdown<T>) {
       if (!args[0]->type()->isDecimal()) {
         if (mayPushdown && args[0]->isLazy()) {
@@ -568,8 +650,9 @@ template <
 exec::AggregateFunctionFactory getMinMaxFunctionFactoryInternal(
     const std::string& name,
     CompareFlags::NullHandlingMode nullHandlingMode,
-    TimestampPrecision precision) {
-  auto factory = [name, nullHandlingMode, precision](
+    TimestampPrecision precision,
+    bool useOmniSubOpMinMax) {
+  auto factory = [name, nullHandlingMode, precision, useOmniSubOpMinMax](
                      core::AggregationNode::Step step,
                      std::vector<TypePtr> argTypes,
                      const TypePtr& resultType,
@@ -593,7 +676,8 @@ exec::AggregateFunctionFactory getMinMaxFunctionFactoryInternal(
       case TypeKind::INTEGER:
         return std::make_unique<TSimpleNumericAggregate<int32_t>>(resultType);
       case TypeKind::BIGINT:
-        return std::make_unique<TSimpleNumericAggregate<int64_t>>(resultType);
+        return std::make_unique<TSimpleNumericAggregate<int64_t>>(
+            resultType, precision, useOmniSubOpMinMax);
       case TypeKind::REAL:
         return std::make_unique<TSimpleNumericAggregate<float>>(resultType);
       case TypeKind::DOUBLE:
@@ -639,18 +723,20 @@ exec::AggregateFunctionFactory getMinMaxFunctionFactoryInternal(
 exec::AggregateFunctionFactory getMinFunctionFactory(
     const std::string& name,
     CompareFlags::NullHandlingMode nullHandlingMode,
-    TimestampPrecision precision) {
+    TimestampPrecision precision,
+    bool useOmniSubOpMinMax) {
   return getMinMaxFunctionFactoryInternal<
       SimpleNumericMinAggregate,
-      MinAggregate>(name, nullHandlingMode, precision);
+      MinAggregate>(name, nullHandlingMode, precision, useOmniSubOpMinMax);
 }
 
 exec::AggregateFunctionFactory getMaxFunctionFactory(
     const std::string& name,
     CompareFlags::NullHandlingMode nullHandlingMode,
-    TimestampPrecision precision) {
+    TimestampPrecision precision,
+    bool useOmniSubOpMinMax) {
   return getMinMaxFunctionFactoryInternal<
       SimpleNumericMaxAggregate,
-      MaxAggregate>(name, nullHandlingMode, precision);
+      MaxAggregate>(name, nullHandlingMode, precision, useOmniSubOpMinMax);
 }
 } // namespace facebook::velox::functions::aggregate

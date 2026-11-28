@@ -29,10 +29,12 @@ namespace facebook::velox::functions::aggregate {
 exec::AggregateFunctionFactory getMinFunctionFactory(
     const std::string& name,
     CompareFlags::NullHandlingMode nullHandlingMode,
-    TimestampPrecision precision);
+    TimestampPrecision precision,
+    bool useOmniSubOpMinMax = false);
 
 exec::AggregateFunctionFactory getMaxFunctionFactory(
     const std::string& name,
     CompareFlags::NullHandlingMode nullHandlingMode,
-    TimestampPrecision precision);
+    TimestampPrecision precision,
+    bool useOmniSubOpMinMax = false);
 } // namespace facebook::velox::functions::aggregate

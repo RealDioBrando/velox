@@ -15,10 +15,19 @@
  */
 #pragma once
 
+#include "velox/common/testutil/TestValue.h"
 #include "velox/exec/SimpleAggregateAdapter.h"
 #include "velox/type/DecimalUtil.h"
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+#include "adapters/velox/DecimalSumBatch.h"
+#endif
 
 namespace facebook::velox::functions::aggregate::sparksql {
+
+inline constexpr const char* kOmniSubOpDecimalBeforeAdapter =
+    "facebook::velox::functions::aggregate::sparksql::OmniSparkDecimalSumAggregate::beforeAdapter";
+inline constexpr const char* kOmniSubOpDecimalAfterAdapter =
+    "facebook::velox::functions::aggregate::sparksql::OmniSparkDecimalSumAggregate::afterAdapter";
 
 /// @tparam TInputType The raw input data type.
 /// @tparam TSumType The type of sum in the output of partial aggregation or the
@@ -177,6 +186,138 @@ class DecimalSumAggregate {
       }
     }
   };
+};
+
+template <typename TInputType, typename TSumType, uint8_t ResultPrecision>
+class OmniSparkDecimalSumAggregate
+    : public exec::SimpleAggregateAdapter<
+          DecimalSumAggregate<TInputType, TSumType, ResultPrecision>> {
+  using Base = exec::SimpleAggregateAdapter<
+      DecimalSumAggregate<TInputType, TSumType, ResultPrecision>>;
+  using AccumulatorType = typename DecimalSumAggregate<
+      TInputType, TSumType, ResultPrecision>::AccumulatorType;
+
+ public:
+  explicit OmniSparkDecimalSumAggregate(
+      TypePtr resultType,
+      bool useOmniSubOpSum = false)
+      : Base(std::move(resultType)), useOmniSubOpSum_(useOmniSubOpSum) {}
+
+  void addRawInput(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      int32_t status = 0;
+      common::testutil::TestValue::adjust(
+          kOmniSubOpDecimalBeforeAdapter, &status);
+      if (status == 0) {
+        status = omni::subop::velox::DecimalSumRawBatch<
+          TInputType,
+          AccumulatorType>(
+          groups,
+          rows,
+          args,
+          this->offset_,
+          [&](char* group) { this->clearNull(group); },
+          nullptr);
+        common::testutil::TestValue::adjust(
+            kOmniSubOpDecimalAfterAdapter, &status);
+      }
+      if (status == omni::subop::SUM_OK) {
+        return;
+      }
+      if (status != omni::subop::SUM_INVALID_ARGUMENT &&
+          status != omni::subop::SUM_UNSUPPORTED) {
+        VELOX_FAIL(
+            "OmniSubOperator decimal sum kernel failed with status {}", status);
+      }
+    }
+#endif
+    Base::addRawInput(groups, rows, args, mayPushdown);
+  }
+
+  void addIntermediateResults(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      int32_t status = 0;
+      common::testutil::TestValue::adjust(
+          kOmniSubOpDecimalBeforeAdapter, &status);
+      if (status == 0) {
+        status = omni::subop::velox::DecimalSumMergeBatch<
+          TSumType,
+          AccumulatorType>(
+          groups,
+          rows,
+          args,
+          this->offset_,
+          [&](char* group) { this->clearNull(group); },
+          nullptr);
+        common::testutil::TestValue::adjust(
+            kOmniSubOpDecimalAfterAdapter, &status);
+      }
+      if (status == omni::subop::SUM_OK) {
+        return;
+      }
+      if (status != omni::subop::SUM_INVALID_ARGUMENT &&
+          status != omni::subop::SUM_UNSUPPORTED) {
+        VELOX_FAIL(
+            "OmniSubOperator decimal partial merge failed with status {}",
+            status);
+      }
+    }
+#endif
+    Base::addIntermediateResults(groups, rows, args, mayPushdown);
+  }
+
+  void addSingleGroupIntermediateResults(
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      std::vector<char*> groupRows(static_cast<size_t>(rows.size()), group);
+      int32_t status = 0;
+      common::testutil::TestValue::adjust(
+          kOmniSubOpDecimalBeforeAdapter, &status);
+      if (status == 0) {
+        status = omni::subop::velox::DecimalSumMergeBatch<
+          TSumType,
+          AccumulatorType>(
+          groupRows.data(),
+          rows,
+          args,
+          this->offset_,
+          [&](char* group) { this->clearNull(group); },
+          nullptr);
+        common::testutil::TestValue::adjust(
+            kOmniSubOpDecimalAfterAdapter, &status);
+      }
+      if (status == omni::subop::SUM_OK) {
+        return;
+      }
+      if (status != omni::subop::SUM_INVALID_ARGUMENT &&
+          status != omni::subop::SUM_UNSUPPORTED) {
+        VELOX_FAIL(
+            "OmniSubOperator decimal single-group partial merge failed with "
+            "status {}",
+            status);
+      }
+    }
+#endif
+    Base::addSingleGroupIntermediateResults(
+        group, rows, args, mayPushdown);
+  }
+
+ private:
+  bool useOmniSubOpSum_{false};
 };
 
 } // namespace facebook::velox::functions::aggregate::sparksql

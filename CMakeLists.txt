@@ -141,6 +141,23 @@ option(VELOX_ENABLE_ARROW "Enable Arrow support" OFF)
 option(VELOX_ENABLE_REMOTE_FUNCTIONS "Enable remote function support" OFF)
 option(VELOX_ENABLE_CCACHE "Use ccache if installed." ON)
 
+option(
+  VELOX_ENABLE_OMNI_SUBOP_COUNT
+  "Enable the opt-in OmniSubOperator Spark count kernel."
+  OFF)
+option(
+  VELOX_ENABLE_OMNI_SUBOP_SUM
+  "Enable the opt-in OmniSubOperator Spark SUM kernel."
+  OFF)
+option(
+  VELOX_ENABLE_OMNI_SUBOP_MINMAX
+  "Enable the opt-in OmniSubOperator Spark min/max kernel."
+  OFF)
+set(
+  OMNI_SUBOP_ROOT
+  ""
+  CACHE PATH
+  "Path to the OmniSubOperator source tree used by aggregate integration")
 option(VELOX_BUILD_TEST_UTILS "Builds Velox test utilities" OFF)
 option(VELOX_BUILD_VECTOR_TEST_UTILS "Builds Velox vector test utilities" OFF)
 option(VELOX_BUILD_PYTHON_PACKAGE "Builds Velox Python bindings" OFF)
@@ -635,6 +652,15 @@ endif()
 if(VELOX_ENABLE_ARROW)
   velox_set_source(Arrow)
   velox_resolve_dependency(Arrow)
+endif()
+
+if(VELOX_ENABLE_OMNI_SUBOP_COUNT OR VELOX_ENABLE_OMNI_SUBOP_SUM
+   OR VELOX_ENABLE_OMNI_SUBOP_MINMAX)
+  if(NOT OMNI_SUBOP_ROOT)
+    message(FATAL_ERROR "OmniSubOperator integration requires -DOMNI_SUBOP_ROOT=<path>")
+  endif()
+  set(OMNI_SUBOP_BUILD_TESTS OFF CACHE BOOL "Disable nested OmniSubOperator tests" FORCE)
+  add_subdirectory("${OMNI_SUBOP_ROOT}" "${CMAKE_BINARY_DIR}/omni_subop")
 endif()
 
 add_subdirectory(velox)

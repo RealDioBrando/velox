@@ -25,6 +25,13 @@ velox_add_library(
 velox_link_libraries(velox_functions_aggregates velox_exec
                      velox_presto_serializer Folly::folly)
 
+if(VELOX_ENABLE_OMNI_SUBOP_MINMAX)
+  target_compile_definitions(
+    velox_functions_aggregates
+    PRIVATE VELOX_ENABLE_OMNI_SUBOP_MINMAX=1)
+  velox_link_libraries(velox_functions_aggregates omni_subop::omni_subop)
+endif()
+
 if(${VELOX_BUILD_TESTING})
   add_subdirectory(tests)
 elseif(${VELOX_BUILD_TEST_UTILS})

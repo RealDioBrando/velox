@@ -15,6 +15,14 @@
  */
 #include "velox/functions/sparksql/aggregates/SumAggregate.h"
 
+#include <type_traits>
+
+#include "velox/common/testutil/TestValue.h"
+
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+#include "adapters/velox/SumBatch.h"
+#endif
+
 #include "velox/functions/lib/aggregates/SumAggregateBase.h"
 #include "velox/functions/sparksql/aggregates/DecimalSumAggregate.h"
 
@@ -23,8 +31,174 @@ using namespace facebook::velox::functions::aggregate;
 namespace facebook::velox::functions::aggregate::sparksql {
 
 namespace {
+
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+constexpr const char* kOmniSubOpBeforeAdapter =
+    "facebook::velox::functions::aggregate::sparksql::SumAggregate::beforeAdapter";
+constexpr const char* kOmniSubOpAfterAdapter =
+    "facebook::velox::functions::aggregate::sparksql::SumAggregate::afterAdapter";
+
+inline void CheckOmniSubOpSumStatus(int32_t status) {
+  if (status == omni::subop::SUM_INVALID_ARGUMENT ||
+      status == omni::subop::SUM_UNSUPPORTED) {
+    return;
+  }
+  VELOX_FAIL("OmniSubOperator int64 sum kernel failed with status {}", status);
+}
+#endif
+
 template <typename TInput, typename TAccumulator, typename ResultType>
-using SumAggregate = SumAggregateBase<TInput, TAccumulator, ResultType, true>;
+class SumAggregate final
+    : public SumAggregateBase<TInput, TAccumulator, ResultType, true> {
+  using Base = SumAggregateBase<TInput, TAccumulator, ResultType, true>;
+
+ public:
+  explicit SumAggregate(TypePtr resultType, bool useOmniSubOpSum = false)
+      : Base(std::move(resultType)), useOmniSubOpSum_{useOmniSubOpSum} {}
+
+  void addRawInput(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      if constexpr (
+          std::is_same_v<TInput, int64_t> &&
+          std::is_same_v<TAccumulator, int64_t> &&
+          std::is_same_v<ResultType, int64_t>) {
+        int32_t status = 0;
+        common::testutil::TestValue::adjust(kOmniSubOpBeforeAdapter, &status);
+        if (status == 0) {
+          status = omni::subop::velox::SumRawBatch(
+              groups,
+              rows,
+              args,
+              this->offset_,
+              [&](char* group) { return !this->isNull(group); },
+              [&](char* group) { this->clearNull(group); },
+              nullptr);
+          common::testutil::TestValue::adjust(
+              kOmniSubOpAfterAdapter, &status);
+        }
+        if (status == omni::subop::SUM_OK) {
+          return;
+        }
+        CheckOmniSubOpSumStatus(status);
+      }
+    }
+#endif
+    Base::addRawInput(groups, rows, args, mayPushdown);
+  }
+
+  void addIntermediateResults(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      if constexpr (
+          std::is_same_v<TInput, int64_t> &&
+          std::is_same_v<TAccumulator, int64_t> &&
+          std::is_same_v<ResultType, int64_t>) {
+        int32_t status = 0;
+        common::testutil::TestValue::adjust(kOmniSubOpBeforeAdapter, &status);
+        if (status == 0) {
+          status = omni::subop::velox::SumMergeBatch(
+              groups,
+              rows,
+              args,
+              this->offset_,
+              [&](char* group) { return !this->isNull(group); },
+              [&](char* group) { this->clearNull(group); },
+              nullptr);
+          common::testutil::TestValue::adjust(
+              kOmniSubOpAfterAdapter, &status);
+        }
+        if (status == omni::subop::SUM_OK) {
+          return;
+        }
+        CheckOmniSubOpSumStatus(status);
+      }
+    }
+#endif
+    Base::addIntermediateResults(groups, rows, args, mayPushdown);
+  }
+
+  void addSingleGroupRawInput(
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      if constexpr (
+          std::is_same_v<TInput, int64_t> &&
+          std::is_same_v<TAccumulator, int64_t> &&
+          std::is_same_v<ResultType, int64_t>) {
+        int32_t status = 0;
+        common::testutil::TestValue::adjust(kOmniSubOpBeforeAdapter, &status);
+        if (status == 0) {
+          status = omni::subop::velox::SumRawSingleGroup(
+              group,
+              rows,
+              args,
+              this->offset_,
+              [&](char* state) { return !this->isNull(state); },
+              [&](char* state) { this->clearNull(state); },
+              nullptr);
+          common::testutil::TestValue::adjust(
+              kOmniSubOpAfterAdapter, &status);
+        }
+        if (status == omni::subop::SUM_OK) {
+          return;
+        }
+        CheckOmniSubOpSumStatus(status);
+      }
+    }
+#endif
+    Base::addSingleGroupRawInput(group, rows, args, mayPushdown);
+  }
+
+  void addSingleGroupIntermediateResults(
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      if constexpr (
+          std::is_same_v<TInput, int64_t> &&
+          std::is_same_v<TAccumulator, int64_t> &&
+          std::is_same_v<ResultType, int64_t>) {
+        int32_t status = 0;
+        common::testutil::TestValue::adjust(kOmniSubOpBeforeAdapter, &status);
+        if (status == 0) {
+          status = omni::subop::velox::SumRawSingleGroup(
+              group,
+              rows,
+              args,
+              this->offset_,
+              [&](char* state) { return !this->isNull(state); },
+              [&](char* state) { this->clearNull(state); },
+              nullptr);
+          common::testutil::TestValue::adjust(
+              kOmniSubOpAfterAdapter, &status);
+        }
+        if (status == omni::subop::SUM_OK) {
+          return;
+        }
+        CheckOmniSubOpSumStatus(status);
+      }
+    }
+#endif
+    Base::addSingleGroupIntermediateResults(group, rows, args, mayPushdown);
+  }
+
+ private:
+  bool useOmniSubOpSum_;
+};
 
 TypePtr getDecimalSumType(const TypePtr& resultType) {
   if (resultType->isRow()) {
@@ -45,7 +219,8 @@ void checkAccumulatorRowType(const TypePtr& type) {
 std::unique_ptr<exec::Aggregate> constructDecimalSumAgg(
     const TypePtr& inputType,
     const TypePtr& sumType,
-    const TypePtr& resultType) {
+    const TypePtr& resultType,
+    bool useOmniSubOpSum) {
   uint8_t precision = getDecimalPrecisionScale(*sumType).first;
   switch (precision) {
     // The sum precision is calculated from the input precision with the formula
@@ -53,14 +228,17 @@ std::unique_ptr<exec::Aggregate> constructDecimalSumAgg(
 #define PRECISION_CASE(precision)                                           \
   case precision:                                                           \
     if (inputType->isShortDecimal() && sumType->isShortDecimal()) {         \
-      return std::make_unique<exec::SimpleAggregateAdapter<                 \
-          DecimalSumAggregate<int64_t, int64_t, precision>>>(resultType);   \
+      return std::make_unique<OmniSparkDecimalSumAggregate<            \
+          int64_t, int64_t, precision>>(                                   \
+          resultType, useOmniSubOpSum);                                    \
     } else if (inputType->isShortDecimal() && sumType->isLongDecimal()) {   \
-      return std::make_unique<exec::SimpleAggregateAdapter<                 \
-          DecimalSumAggregate<int64_t, int128_t, precision>>>(resultType);  \
+      return std::make_unique<OmniSparkDecimalSumAggregate<            \
+          int64_t, int128_t, precision>>(                                  \
+          resultType, useOmniSubOpSum);                                    \
     } else {                                                                \
-      return std::make_unique<exec::SimpleAggregateAdapter<                 \
-          DecimalSumAggregate<int128_t, int128_t, precision>>>(resultType); \
+      return std::make_unique<OmniSparkDecimalSumAggregate<            \
+          int128_t, int128_t, precision>>(                                 \
+          resultType, useOmniSubOpSum);                                    \
     }
     PRECISION_CASE(11)
     PRECISION_CASE(12)
@@ -138,9 +316,11 @@ exec::AggregateRegistrationResult registerSum(
           core::AggregationNode::Step step,
           const std::vector<TypePtr>& argTypes,
           const TypePtr& resultType,
-          const core::QueryConfig& /*config*/)
+          const core::QueryConfig& config)
           -> std::unique_ptr<exec::Aggregate> {
         VELOX_CHECK_EQ(argTypes.size(), 1, "{} takes only one argument", name);
+        const bool useOmniSubOpSum =
+            config.get<bool>("omni_subop.sum_enabled", false);
         auto inputType = argTypes[0];
         switch (inputType->kind()) {
           case TypeKind::TINYINT:
@@ -155,17 +335,23 @@ exec::AggregateRegistrationResult registerSum(
           case TypeKind::BIGINT: {
             if (inputType->isShortDecimal()) {
               return constructDecimalSumAgg(
-                  inputType, getDecimalSumType(resultType), resultType);
+                  inputType,
+                  getDecimalSumType(resultType),
+                  resultType,
+                  useOmniSubOpSum);
             }
             return std::make_unique<SumAggregate<int64_t, int64_t, int64_t>>(
-                BIGINT());
+                BIGINT(), useOmniSubOpSum);
           }
           case TypeKind::HUGEINT: {
             VELOX_CHECK(inputType->isLongDecimal());
             // If inputType is long decimal,
             // its output type is always long decimal.
             return constructDecimalSumAgg(
-                inputType, getDecimalSumType(resultType), resultType);
+                inputType,
+                getDecimalSumType(resultType),
+                resultType,
+                useOmniSubOpSum);
           }
           case TypeKind::REAL:
             if (resultType->kind() == TypeKind::REAL) {
@@ -187,7 +373,10 @@ exec::AggregateRegistrationResult registerSum(
             // For the intermediate aggregation step, input intermediate sum
             // type is equal to final result sum type.
             return constructDecimalSumAgg(
-                inputType->childAt(0), inputType->childAt(0), resultType);
+                inputType->childAt(0),
+                inputType->childAt(0),
+                resultType,
+                useOmniSubOpSum);
           }
             [[fallthrough]];
           default:

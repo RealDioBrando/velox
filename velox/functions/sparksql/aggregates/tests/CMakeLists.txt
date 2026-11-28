@@ -54,3 +54,93 @@ add_test(velox_spark_aggregate_function_registry_test
 target_link_libraries(
   velox_spark_aggregate_function_registry_test velox_functions_spark_aggregates
   GTest::gtest GTest::gtest_main)
+if(VELOX_ENABLE_OMNI_SUBOP_COUNT)
+  add_executable(
+    velox_omni_subop_count_test
+    CountAggregateIntegrationTest.cpp
+    Main.cpp)
+  add_test(velox_omni_subop_count_test velox_omni_subop_count_test)
+  target_include_directories(
+    velox_omni_subop_count_test
+    PRIVATE ${OMNI_SUBOP_ROOT})
+  target_link_libraries(
+    velox_omni_subop_count_test
+    velox_exec_test_lib
+    velox_vector_test_lib
+    velox_functions_aggregates_test_lib
+    velox_functions_spark
+    velox_functions_spark_aggregates
+    velox_hive_connector
+    velox_vector_fuzzer
+    gflags::gflags
+    GTest::gtest
+    GTest::gtest_main)
+endif()
+
+if(VELOX_ENABLE_OMNI_SUBOP_SUM)
+  add_executable(
+    velox_omni_subop_sum_test
+    SumAggregateIntegrationTest.cpp
+    Main.cpp)
+  add_test(velox_omni_subop_sum_test velox_omni_subop_sum_test)
+  target_include_directories(
+    velox_omni_subop_sum_test
+    PRIVATE ${OMNI_SUBOP_ROOT})
+  target_link_libraries(
+    velox_omni_subop_sum_test
+    velox_exec_test_lib
+    velox_vector_test_lib
+    velox_functions_aggregates_test_lib
+    velox_functions_spark
+    velox_functions_spark_aggregates
+    velox_hive_connector
+    velox_vector_fuzzer
+    gflags::gflags
+    GTest::gtest
+    GTest::gtest_main)
+endif()
+
+if(VELOX_ENABLE_OMNI_SUBOP_MINMAX)
+  add_executable(
+    velox_omni_subop_minmax_test
+    MinMaxAggregateIntegrationTest.cpp
+    Main.cpp)
+  add_test(velox_omni_subop_minmax_test velox_omni_subop_minmax_test)
+  target_include_directories(
+    velox_omni_subop_minmax_test
+    PRIVATE ${OMNI_SUBOP_ROOT})
+  target_link_libraries(
+    velox_omni_subop_minmax_test
+    velox_exec_test_lib
+    velox_vector_test_lib
+    velox_functions_aggregates_test_lib
+    velox_functions_spark
+    velox_functions_spark_aggregates
+    velox_hive_connector
+    velox_vector_fuzzer
+    gflags::gflags
+    GTest::gtest
+    GTest::gtest_main)
+endif()
+if(VELOX_ENABLE_OMNI_SUBOP_COUNT OR VELOX_ENABLE_OMNI_SUBOP_SUM
+   OR VELOX_ENABLE_OMNI_SUBOP_MINMAX)
+  add_executable(
+    velox_omni_subop_aggregate_benchmark
+    OmniSubOpAggregateBenchmark.cpp)
+  target_include_directories(
+    velox_omni_subop_aggregate_benchmark
+    PRIVATE ${OMNI_SUBOP_ROOT})
+  target_link_libraries(
+    velox_omni_subop_aggregate_benchmark
+    velox_exec_test_lib
+    velox_vector_test_lib
+    velox_functions_aggregates_test_lib
+    velox_functions_spark
+    velox_functions_spark_aggregates
+    velox_hive_connector
+    velox_vector_fuzzer
+    Folly::follybenchmark
+    gflags::gflags
+    GTest::gtest
+    GTest::gtest_main)
+endif()
