@@ -42,7 +42,8 @@ exec::AggregateRegistrationResult registerMin(
         auto factory = getMinFunctionFactory(
             name,
             CompareFlags::NullHandlingMode::kNullAsValue,
-            TimestampPrecision::kMicroseconds);
+            TimestampPrecision::kMicroseconds,
+            config.get<bool>("omni_subop.minmax_enabled", false));
         return factory(step, argTypes, resultType, config);
       },
       {false /*orderSensitive*/},
@@ -72,7 +73,8 @@ exec::AggregateRegistrationResult registerMax(
         auto factory = getMaxFunctionFactory(
             name,
             CompareFlags::NullHandlingMode::kNullAsValue,
-            TimestampPrecision::kMicroseconds);
+            TimestampPrecision::kMicroseconds,
+            config.get<bool>("omni_subop.minmax_enabled", false));
         return factory(step, argTypes, resultType, config);
       },
       {false /*orderSensitive*/},

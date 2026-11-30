@@ -30,6 +30,138 @@ class ExpressionEvaluator;
 
 namespace facebook::velox::exec {
 
+/*
+ * Optional aggregate micro-operator seam.
+ *
+ * The engine keeps ownership of group lookup, accumulator layout, partial
+ * serialization, spill, and final extraction. A plugin may install a hook that
+ * handles a raw aggregate update after the engine has resolved rows and group
+ * state. Intermediate merge stages are intentionally not part of the initial
+ * hook scope.
+ */
+#if defined(__GNUC__)
+#define OMNI_SUBOP_AGGREGATE_HOOK_EXPORT \
+  __attribute__((visibility("default")))
+#else
+#define OMNI_SUBOP_AGGREGATE_HOOK_EXPORT
+#endif
+
+enum class OmniSubOpAggregateKind : int32_t {
+  kCountRawGrouped,
+  kCountMergeGrouped,
+  kCountRawSingle,
+  kCountMergeSingle,
+  kSumRawGrouped,
+  kSumMergeGrouped,
+  kSumRawSingle,
+  kSumMergeSingle,
+  kDecimalSumRaw64Grouped,
+  kDecimalSumRaw128Grouped,
+  kDecimalSumMergeGrouped,
+  kMinMaxRawGrouped,
+  kMinMaxMergeGrouped,
+};
+
+enum class OmniSubOpMinMaxKind : int32_t {
+  kMin = 0,
+  kMax = 1,
+};
+
+enum class OmniSubOpDecimalAccumulatorKind : int32_t {
+  kInt64 = 0,
+  kInt128 = 1,
+};
+
+enum class OmniSubOpDecimalPrecision : uint8_t {
+  kUnused = 0,
+  kP11 = 11,
+  kP12 = 12,
+  kP13 = 13,
+  kP14 = 14,
+  kP15 = 15,
+  kP16 = 16,
+  kP17 = 17,
+  kP18 = 18,
+  kP19 = 19,
+  kP20 = 20,
+  kP21 = 21,
+  kP22 = 22,
+  kP23 = 23,
+  kP24 = 24,
+  kP25 = 25,
+  kP26 = 26,
+  kP27 = 27,
+  kP28 = 28,
+  kP29 = 29,
+  kP30 = 30,
+  kP31 = 31,
+  kP32 = 32,
+  kP33 = 33,
+  kP34 = 34,
+  kP35 = 35,
+  kP36 = 36,
+  kP37 = 37,
+  kP38 = 38,
+};
+
+struct OmniSubOpMinMaxCallOptions {
+  OmniSubOpMinMaxKind kind{OmniSubOpMinMaxKind::kMin};
+};
+
+struct OmniSubOpDecimalSumCallOptions {
+  // Decimal results currently range from precision 11 through 38. Zero means
+  // the field is not used by the selected aggregate kind.
+  OmniSubOpDecimalPrecision result_precision{OmniSubOpDecimalPrecision::kUnused};
+  // Selects the concrete engine accumulator specialization.
+  OmniSubOpDecimalAccumulatorKind accumulator_kind{
+      OmniSubOpDecimalAccumulatorKind::kInt128};
+};
+
+struct OmniSubOpAggregateStateCallbacks {
+  void* context{nullptr};
+  bool (*is_initialized)(void*, char*){nullptr};
+  void (*mark_initialized)(void*, char*){nullptr};
+};
+
+struct OmniSubOpAggregateCall {
+  OmniSubOpAggregateKind kind;
+  char* single_group{nullptr};
+  char** groups{nullptr};
+  const SelectivityVector* rows{nullptr};
+  const std::vector<VectorPtr>* args{nullptr};
+  int32_t state_offset{0};
+  // Each option block is meaningful only for the corresponding aggregate kind.
+  OmniSubOpMinMaxCallOptions min_max{};
+  OmniSubOpDecimalSumCallOptions decimal_sum{};
+  OmniSubOpAggregateStateCallbacks callbacks{};
+};
+
+enum class OmniSubOpAggregateHookResult : int32_t {
+  kNotHandled = 0,
+  kHandled = 1,
+  kFatal = 2,
+};
+
+using OmniSubOpAggregateHook = OmniSubOpAggregateHookResult (*)(
+    const OmniSubOpAggregateCall& call,
+    int32_t* kernel_status);
+
+OmniSubOpAggregateHook aggregateSubOpHook();
+
+inline OmniSubOpAggregateHookResult invokeAggregateSubOpHook(
+    const OmniSubOpAggregateCall& call,
+    int32_t* kernel_status) {
+  auto hook = aggregateSubOpHook();
+  if (hook == nullptr) {
+    *kernel_status = 0;
+    return OmniSubOpAggregateHookResult::kNotHandled;
+  }
+  return hook(call, kernel_status);
+}
+
+extern "C" OMNI_SUBOP_AGGREGATE_HOOK_EXPORT void omniSubOpSetAggregateHook(
+    OmniSubOpAggregateHook hook);
+
 class AggregateFunctionSignature;
 
 // Returns true if aggregation receives raw (unprocessed) input, e.g. partial

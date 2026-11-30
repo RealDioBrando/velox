@@ -15,10 +15,15 @@
  */
 #pragma once
 
+#include <type_traits>
+
+#include "velox/common/base/Exceptions.h"
+#include "velox/exec/Aggregate.h"
 #include "velox/exec/SimpleAggregateAdapter.h"
 #include "velox/type/DecimalUtil.h"
 
 namespace facebook::velox::functions::aggregate::sparksql {
+
 
 /// @tparam TInputType The raw input data type.
 /// @tparam TSumType The type of sum in the output of partial aggregation or the
@@ -177,6 +182,89 @@ class DecimalSumAggregate {
       }
     }
   };
+};
+
+template <typename TInputType, typename TSumType, uint8_t ResultPrecision>
+class OmniSparkDecimalSumAggregate
+    : public exec::SimpleAggregateAdapter<
+          DecimalSumAggregate<TInputType, TSumType, ResultPrecision>> {
+  using Base = exec::SimpleAggregateAdapter<
+      DecimalSumAggregate<TInputType, TSumType, ResultPrecision>>;
+  using AccumulatorType = typename DecimalSumAggregate<
+      TInputType, TSumType, ResultPrecision>::AccumulatorType;
+
+ public:
+  explicit OmniSparkDecimalSumAggregate(
+      TypePtr resultType,
+      bool useOmniSubOpSum = false)
+      : Base(std::move(resultType)), useOmniSubOpSum_(useOmniSubOpSum) {}
+
+  void addRawInput(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_SUM
+    if (useOmniSubOpSum_) {
+      exec::OmniSubOpAggregateCall call{};
+      if constexpr (std::is_same_v<TInputType, int64_t>) {
+        call.kind = exec::OmniSubOpAggregateKind::kDecimalSumRaw64Grouped;
+      } else {
+        call.kind = exec::OmniSubOpAggregateKind::kDecimalSumRaw128Grouped;
+      }
+      call.groups = groups;
+      call.rows = &rows;
+      call.args = &args;
+      call.state_offset = this->offset_;
+      call.decimal_sum.result_precision =
+          static_cast<exec::OmniSubOpDecimalPrecision>(ResultPrecision);
+      if constexpr (std::is_same_v<TSumType, int64_t>) {
+        call.decimal_sum.accumulator_kind =
+            exec::OmniSubOpDecimalAccumulatorKind::kInt64;
+      } else {
+        call.decimal_sum.accumulator_kind =
+            exec::OmniSubOpDecimalAccumulatorKind::kInt128;
+      }
+      call.callbacks.context = this;
+      call.callbacks.mark_initialized = +[](void* context, char* group) {
+        static_cast<OmniSparkDecimalSumAggregate*>(context)->clearNull(group);
+      };
+      int32_t status = 0;
+      const auto hookResult =
+          exec::invokeAggregateSubOpHook(call, &status);
+      if (hookResult == exec::OmniSubOpAggregateHookResult::kHandled) {
+        return;
+      }
+      if (hookResult == exec::OmniSubOpAggregateHookResult::kFatal) {
+        VELOX_FAIL(
+            "OmniSubOperator decimal sum kernel failed with status {}", status);
+      }
+    }
+#endif
+    Base::addRawInput(groups, rows, args, mayPushdown);
+  }
+
+  void addIntermediateResults(
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+    /* Partial/intermediate merge remains engine-native. */
+    Base::addIntermediateResults(groups, rows, args, mayPushdown);
+  }
+
+  void addSingleGroupIntermediateResults(
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) override {
+    /* Partial/intermediate merge remains engine-native. */
+    Base::addSingleGroupIntermediateResults(
+        group, rows, args, mayPushdown);
+  }
+
+ private:
+  bool useOmniSubOpSum_{false};
 };
 
 } // namespace facebook::velox::functions::aggregate::sparksql

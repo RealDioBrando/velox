@@ -141,6 +141,18 @@ option(VELOX_ENABLE_ARROW "Enable Arrow support" OFF)
 option(VELOX_ENABLE_REMOTE_FUNCTIONS "Enable remote function support" OFF)
 option(VELOX_ENABLE_CCACHE "Use ccache if installed." ON)
 
+option(
+  VELOX_ENABLE_OMNI_SUBOP_COUNT
+  "Enable the opt-in OmniSubOperator Spark count kernel."
+  OFF)
+option(
+  VELOX_ENABLE_OMNI_SUBOP_SUM
+  "Enable the opt-in OmniSubOperator Spark SUM kernel."
+  OFF)
+option(
+  VELOX_ENABLE_OMNI_SUBOP_MINMAX
+  "Enable the opt-in OmniSubOperator Spark min/max kernel."
+  OFF)
 option(VELOX_BUILD_TEST_UTILS "Builds Velox test utilities" OFF)
 option(VELOX_BUILD_VECTOR_TEST_UTILS "Builds Velox vector test utilities" OFF)
 option(VELOX_BUILD_PYTHON_PACKAGE "Builds Velox Python bindings" OFF)

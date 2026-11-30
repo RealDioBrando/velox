@@ -15,6 +15,7 @@ velox_add_library(
   velox_exec
   AddressableNonNullValueList.cpp
   Aggregate.cpp
+  AggregateSubOpHook.cpp
   AggregateCompanionAdapter.cpp
   AggregateCompanionSignatures.cpp
   AggregateFunctionRegistry.cpp
