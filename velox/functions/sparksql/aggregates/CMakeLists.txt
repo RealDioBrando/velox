@@ -18,6 +18,7 @@ velox_add_library(
   BloomFilterAggAggregate.cpp
   CentralMomentsAggregate.cpp
   CollectListAggregate.cpp
+  CountAggregate.cpp
   CollectSetAggregate.cpp
   FirstLastAggregate.cpp
   MinMaxAggregate.cpp
@@ -37,4 +38,14 @@ velox_link_libraries(
 
 if(${VELOX_BUILD_TESTING})
   add_subdirectory(tests)
+endif()
+
+if(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3)
+  if(VELOX_MONO_LIBRARY)
+    set(OMNI_SUBOP_AGGREGATE_TARGET velox)
+  else()
+    set(OMNI_SUBOP_AGGREGATE_TARGET velox_functions_spark_aggregates)
+  endif()
+  target_include_directories(${OMNI_SUBOP_AGGREGATE_TARGET} PRIVATE ${OMNI_SUBOP_INCLUDE_DIR})
+  target_compile_definitions(${OMNI_SUBOP_AGGREGATE_TARGET} PRIVATE VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3=1)
 endif()

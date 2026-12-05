@@ -14,6 +14,7 @@
 
 add_executable(
   velox_functions_spark_aggregates_test
+  AggregateV3IntegrationTest.cpp
   AverageAggregationTest.cpp
   BitwiseXorAggregationTest.cpp
   BloomFilterAggAggregateTest.cpp
@@ -29,6 +30,16 @@ add_executable(
   RegrReplacementAggregationTest.cpp
   SumAggregationTest.cpp)
 
+
+if(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3)
+  target_include_directories(
+      velox_functions_spark_aggregates_test
+      PRIVATE ${OMNI_SUBOP_INCLUDE_DIR})
+  target_compile_definitions(
+      velox_functions_spark_aggregates_test
+      PRIVATE VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3=1
+              VELOX_OMNI_SUBOP_AGGREGATE_V3_TESTING=1)
+endif()
 add_test(velox_functions_spark_aggregates_test
          velox_functions_spark_aggregates_test)
 

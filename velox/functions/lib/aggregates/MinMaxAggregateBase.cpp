@@ -17,12 +17,17 @@
 #include "velox/functions/lib/aggregates/MinMaxAggregateBase.h"
 
 #include <limits>
+#include <utility>
 #include "velox/exec/AggregationHook.h"
 #include "velox/functions/lib/CheckNestedNulls.h"
 #include "velox/functions/lib/aggregates/Compare.h"
 #include "velox/functions/lib/aggregates/SimpleNumericAggregate.h"
 #include "velox/functions/lib/aggregates/SingleValueAccumulator.h"
 #include "velox/type/FloatingPointUtil.h"
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+#include "velox/exec/OmniSubOpAggregateV3.h"
+#include "velox/functions/lib/aggregates/OmniSubOpAggregateV3Helpers.h"
+#endif
 
 namespace facebook::velox::functions::aggregate {
 
@@ -36,10 +41,20 @@ class SimpleNumericMinMaxAggregate : public SimpleNumericAggregate<T, T, T> {
   using BaseAggregate = SimpleNumericAggregate<T, T, T>;
 
  public:
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+  explicit SimpleNumericMinMaxAggregate(
+      TypePtr resultType,
+      TimestampPrecision precision,
+      exec::AggregateV3MinMaxI64Plans plans = {})
+      : BaseAggregate(resultType),
+        plans_(std::move(plans)),
+        timestampPrecision_(precision) {}
+#else
   explicit SimpleNumericMinMaxAggregate(
       TypePtr resultType,
       TimestampPrecision precision)
       : BaseAggregate(resultType), timestampPrecision_(precision) {}
+#endif
 
   int32_t accumulatorFixedWidthSize() const override {
     return sizeof(T);
@@ -47,10 +62,11 @@ class SimpleNumericMinMaxAggregate : public SimpleNumericAggregate<T, T, T> {
 
   int32_t accumulatorAlignmentSize() const override {
     if constexpr (std::is_same_v<T, int128_t>) {
-      // Override 'accumulatorAlignmentSize' for UnscaledLongDecimal values as
-      // it uses int128_t type. Some CPUs don't support misaligned access to
-      // int128_t type.
+      // Some CPUs do not support misaligned int128_t access.
       return static_cast<int32_t>(sizeof(int128_t));
+    } else if constexpr (std::is_same_v<T, int64_t>) {
+      // The v3 kernel requires naturally aligned int64 state.
+      return alignof(int64_t);
     } else {
       return 1;
     }
@@ -69,6 +85,31 @@ class SimpleNumericMinMaxAggregate : public SimpleNumericAggregate<T, T, T> {
 
   void extractValues(char** groups, int32_t numGroups, VectorPtr* result)
       override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if constexpr (std::is_same_v<T, int64_t>) {
+      if (plans_.extract.active()) {
+        OmniSubOpI64ValueStateView state;
+        v3::fillI64ValueState(
+            groups,
+            nullptr,
+            false,
+            this->offset_,
+            this->nullByte_,
+            this->nullMask_,
+            &this->numNulls_,
+            state);
+        if (v3::extractI64(
+                plans_.extract.entry,
+                plans_.extract.plan,
+                state,
+                numGroups,
+                result,
+                true)) {
+          return;
+        }
+      }
+    }
+#endif
     if constexpr (std::is_same_v<T, Timestamp>) {
       // Truncate timestamps to corresponding precision.
       BaseAggregate::template doExtractValues<Timestamp>(
@@ -87,11 +128,196 @@ class SimpleNumericMinMaxAggregate : public SimpleNumericAggregate<T, T, T> {
 
   void extractAccumulators(char** groups, int32_t numGroups, VectorPtr* result)
       override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if constexpr (std::is_same_v<T, int64_t>) {
+      if (plans_.extract.active()) {
+        OmniSubOpI64ValueStateView state;
+        v3::fillI64ValueState(
+            groups,
+            nullptr,
+            false,
+            this->offset_,
+            this->nullByte_,
+            this->nullMask_,
+            &this->numNulls_,
+            state);
+        if (v3::extractI64(
+                plans_.extract.entry,
+                plans_.extract.plan,
+                state,
+                numGroups,
+                result,
+                true)) {
+          return;
+        }
+      }
+    }
+#endif
     BaseAggregate::template doExtractValues<T>(
         groups, numGroups, result, [&](char* group) {
           return *BaseAggregate::Aggregate::template value<T>(group);
         });
   }
+
+ protected:
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+  bool tryRawGrouped(
+      OmniSubOpMinMaxKind kind,
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) {
+    if constexpr (!std::is_same_v<T, int64_t>) {
+      return false;
+    }
+    if (!plans_.update.active() ||
+        v3::preferNativeLazyPushdown(args, mayPushdown)) {
+      return false;
+    }
+    VELOX_CHECK_EQ(args.size(), 1);
+    DecodedVector decoded(*args[0], rows, true);
+    OmniSubOpMinMaxI64Batch batch{};
+    batch.rows = v3::makeRowWindow(rows);
+    v3::fillI64Column(decoded, args[0], batch.values);
+    v3::fillNullMask(decoded, args[0], rows, batch.nulls);
+    v3::fillI64ValueState(
+        groups,
+        nullptr,
+        false,
+        this->offset_,
+        this->nullByte_,
+        this->nullMask_,
+        &this->numNulls_,
+        batch.state);
+    return handleKernelStatus(
+        plans_.update.entry(
+            plans_.update.plan,
+            &batch,
+            plans_.options.metricsPtr()),
+        kind == OMNI_SUBOP_MIN_MAX_MIN ? "int64 MIN raw grouped"
+                                        : "int64 MAX raw grouped");
+  }
+
+  bool tryMergeGrouped(
+      OmniSubOpMinMaxKind kind,
+      char** groups,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) {
+    if constexpr (!std::is_same_v<T, int64_t>) {
+      return false;
+    }
+    if (!plans_.merge.active() ||
+        v3::preferNativeLazyPushdown(args, mayPushdown)) {
+      return false;
+    }
+    VELOX_CHECK_EQ(args.size(), 1);
+    DecodedVector decoded(*args[0], rows, true);
+    OmniSubOpMinMaxI64MergeBatch batch{};
+    batch.rows = v3::makeRowWindow(rows);
+    v3::fillI64PartialColumn(decoded, args[0], batch.partials);
+    v3::fillNullMask(decoded, args[0], rows, batch.nulls);
+    v3::fillI64ValueState(
+        groups,
+        nullptr,
+        false,
+        this->offset_,
+        this->nullByte_,
+        this->nullMask_,
+        &this->numNulls_,
+        batch.state);
+    return handleKernelStatus(
+        plans_.merge.entry(
+            plans_.merge.plan,
+            &batch,
+            plans_.options.metricsPtr()),
+        kind == OMNI_SUBOP_MIN_MAX_MIN ? "int64 MIN merge grouped"
+                                        : "int64 MAX merge grouped");
+  }
+
+  bool tryRawSingle(
+      OmniSubOpMinMaxKind kind,
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) {
+    if constexpr (!std::is_same_v<T, int64_t>) {
+      return false;
+    }
+    if (!plans_.update.active() ||
+        v3::preferNativeLazyPushdown(args, mayPushdown)) {
+      return false;
+    }
+    VELOX_CHECK_EQ(args.size(), 1);
+    DecodedVector decoded(*args[0], rows, true);
+    OmniSubOpMinMaxI64Batch batch{};
+    batch.rows = v3::makeRowWindow(rows);
+    v3::fillI64Column(decoded, args[0], batch.values);
+    v3::fillNullMask(decoded, args[0], rows, batch.nulls);
+    v3::fillI64ValueState(
+        nullptr,
+        group,
+        true,
+        this->offset_,
+        this->nullByte_,
+        this->nullMask_,
+        &this->numNulls_,
+        batch.state);
+    return handleKernelStatus(
+        plans_.update.entry(
+            plans_.update.plan,
+            &batch,
+            plans_.options.metricsPtr()),
+        kind == OMNI_SUBOP_MIN_MAX_MIN ? "int64 MIN raw single"
+                                        : "int64 MAX raw single");
+  }
+
+  bool tryMergeSingle(
+      OmniSubOpMinMaxKind kind,
+      char* group,
+      const SelectivityVector& rows,
+      const std::vector<VectorPtr>& args,
+      bool mayPushdown) {
+    if constexpr (!std::is_same_v<T, int64_t>) {
+      return false;
+    }
+    if (!plans_.merge.active() ||
+        v3::preferNativeLazyPushdown(args, mayPushdown)) {
+      return false;
+    }
+    VELOX_CHECK_EQ(args.size(), 1);
+    DecodedVector decoded(*args[0], rows, true);
+    OmniSubOpMinMaxI64MergeBatch batch{};
+    batch.rows = v3::makeRowWindow(rows);
+    v3::fillI64PartialColumn(decoded, args[0], batch.partials);
+    v3::fillNullMask(decoded, args[0], rows, batch.nulls);
+    v3::fillI64ValueState(
+        nullptr,
+        group,
+        true,
+        this->offset_,
+        this->nullByte_,
+        this->nullMask_,
+        &this->numNulls_,
+        batch.state);
+    return handleKernelStatus(
+        plans_.merge.entry(
+            plans_.merge.plan,
+            &batch,
+            plans_.options.metricsPtr()),
+        kind == OMNI_SUBOP_MIN_MAX_MIN ? "int64 MIN merge single"
+                                        : "int64 MAX merge single");
+  }
+  bool handleKernelStatus(int32_t status, const char* operation) const {
+    const bool handled = v3::handleUpdateStatus(status, operation);
+    if (handled) {
+      v3::logExecutionOnce("min_max_i64", operation, plans_.options.metricsPtr());
+    }
+    return handled;
+  }
+
+  exec::AggregateV3MinMaxI64Plans plans_;
+#endif
 
  private:
   const TimestampPrecision timestampPrecision_;
@@ -102,16 +328,31 @@ class SimpleNumericMaxAggregate : public SimpleNumericMinMaxAggregate<T> {
   using BaseAggregate = SimpleNumericAggregate<T, T, T>;
 
  public:
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+  explicit SimpleNumericMaxAggregate(
+      TypePtr resultType,
+      TimestampPrecision precision = TimestampPrecision::kMilliseconds,
+      exec::AggregateV3MinMaxI64Plans plans = {})
+      : SimpleNumericMinMaxAggregate<T>(
+            resultType, precision, std::move(plans)) {}
+#else
   explicit SimpleNumericMaxAggregate(
       TypePtr resultType,
       TimestampPrecision precision = TimestampPrecision::kMilliseconds)
       : SimpleNumericMinMaxAggregate<T>(resultType, precision) {}
+#endif
 
   void addRawInput(
       char** groups,
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryRawGrouped(
+            OMNI_SUBOP_MIN_MAX_MAX, groups, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     if constexpr (BaseAggregate::template kMayPushdown<T>) {
       if (!args[0]->type()->isDecimal()) {
         if (mayPushdown && args[0]->isLazy()) {
@@ -134,6 +375,12 @@ class SimpleNumericMaxAggregate : public SimpleNumericMinMaxAggregate<T> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryMergeGrouped(
+            OMNI_SUBOP_MIN_MAX_MAX, groups, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     addRawInput(groups, rows, args, mayPushdown);
   }
 
@@ -142,6 +389,11 @@ class SimpleNumericMaxAggregate : public SimpleNumericMinMaxAggregate<T> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryRawSingle(OMNI_SUBOP_MIN_MAX_MAX, group, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     BaseAggregate::updateOneGroup(
         group,
         rows,
@@ -157,6 +409,11 @@ class SimpleNumericMaxAggregate : public SimpleNumericMinMaxAggregate<T> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryMergeSingle(OMNI_SUBOP_MIN_MAX_MAX, group, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     addSingleGroupRawInput(group, rows, args, mayPushdown);
   }
 
@@ -203,16 +460,31 @@ class SimpleNumericMinAggregate : public SimpleNumericMinMaxAggregate<T> {
   using BaseAggregate = SimpleNumericAggregate<T, T, T>;
 
  public:
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+  explicit SimpleNumericMinAggregate(
+      TypePtr resultType,
+      TimestampPrecision precision = TimestampPrecision::kMilliseconds,
+      exec::AggregateV3MinMaxI64Plans plans = {})
+      : SimpleNumericMinMaxAggregate<T>(
+            resultType, precision, std::move(plans)) {}
+#else
   explicit SimpleNumericMinAggregate(
       TypePtr resultType,
       TimestampPrecision precision = TimestampPrecision::kMilliseconds)
       : SimpleNumericMinMaxAggregate<T>(resultType, precision) {}
+#endif
 
   void addRawInput(
       char** groups,
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryRawGrouped(
+            OMNI_SUBOP_MIN_MAX_MIN, groups, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     if constexpr (BaseAggregate::template kMayPushdown<T>) {
       if (!args[0]->type()->isDecimal()) {
         if (mayPushdown && args[0]->isLazy()) {
@@ -235,6 +507,12 @@ class SimpleNumericMinAggregate : public SimpleNumericMinMaxAggregate<T> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryMergeGrouped(
+            OMNI_SUBOP_MIN_MAX_MIN, groups, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     addRawInput(groups, rows, args, mayPushdown);
   }
 
@@ -243,6 +521,11 @@ class SimpleNumericMinAggregate : public SimpleNumericMinMaxAggregate<T> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryRawSingle(OMNI_SUBOP_MIN_MAX_MIN, group, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     BaseAggregate::updateOneGroup(
         group,
         rows,
@@ -258,6 +541,11 @@ class SimpleNumericMinAggregate : public SimpleNumericMinMaxAggregate<T> {
       const SelectivityVector& rows,
       const std::vector<VectorPtr>& args,
       bool mayPushdown) override {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+    if (this->tryMergeSingle(OMNI_SUBOP_MIN_MAX_MIN, group, rows, args, mayPushdown)) {
+      return;
+    }
+#endif
     addSingleGroupRawInput(group, rows, args, mayPushdown);
   }
 
@@ -568,15 +856,15 @@ template <
 exec::AggregateFunctionFactory getMinMaxFunctionFactoryInternal(
     const std::string& name,
     CompareFlags::NullHandlingMode nullHandlingMode,
-    TimestampPrecision precision) {
-  auto factory = [name, nullHandlingMode, precision](
+    TimestampPrecision precision,
+    bool isMax) {
+  auto factory = [name, nullHandlingMode, precision, isMax](
                      core::AggregationNode::Step step,
                      std::vector<TypePtr> argTypes,
                      const TypePtr& resultType,
-                     const core::QueryConfig& /*config*/)
+                     const core::QueryConfig& config)
       -> std::unique_ptr<exec::Aggregate> {
     auto inputType = argTypes[0];
-
     if (inputType->providesCustomComparison()) {
       return std::make_unique<
           TAggregate<CompareFlags::NullHandlingMode::kNullAsIndeterminate>>(
@@ -592,8 +880,20 @@ exec::AggregateFunctionFactory getMinMaxFunctionFactoryInternal(
         return std::make_unique<TSimpleNumericAggregate<int16_t>>(resultType);
       case TypeKind::INTEGER:
         return std::make_unique<TSimpleNumericAggregate<int32_t>>(resultType);
-      case TypeKind::BIGINT:
+      case TypeKind::BIGINT: {
+#ifdef VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+        auto plans = exec::createMinMaxI64Plans(
+            step,
+            isMax ? OMNI_SUBOP_MIN_MAX_MAX : OMNI_SUBOP_MIN_MAX_MIN,
+            config);
+        return std::make_unique<TSimpleNumericAggregate<int64_t>>(
+            resultType, precision, std::move(plans));
+#else
+        (void)step;
+        (void)config;
         return std::make_unique<TSimpleNumericAggregate<int64_t>>(resultType);
+#endif
+      }
       case TypeKind::REAL:
         return std::make_unique<TSimpleNumericAggregate<float>>(resultType);
       case TypeKind::DOUBLE:
@@ -642,7 +942,7 @@ exec::AggregateFunctionFactory getMinFunctionFactory(
     TimestampPrecision precision) {
   return getMinMaxFunctionFactoryInternal<
       SimpleNumericMinAggregate,
-      MinAggregate>(name, nullHandlingMode, precision);
+      MinAggregate>(name, nullHandlingMode, precision, false);
 }
 
 exec::AggregateFunctionFactory getMaxFunctionFactory(
@@ -651,6 +951,6 @@ exec::AggregateFunctionFactory getMaxFunctionFactory(
     TimestampPrecision precision) {
   return getMinMaxFunctionFactoryInternal<
       SimpleNumericMaxAggregate,
-      MaxAggregate>(name, nullHandlingMode, precision);
+      MaxAggregate>(name, nullHandlingMode, precision, true);
 }
 } // namespace facebook::velox::functions::aggregate

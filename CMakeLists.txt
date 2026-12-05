@@ -141,6 +141,40 @@ option(VELOX_ENABLE_ARROW "Enable Arrow support" OFF)
 option(VELOX_ENABLE_REMOTE_FUNCTIONS "Enable remote function support" OFF)
 option(VELOX_ENABLE_CCACHE "Use ccache if installed." ON)
 
+option(
+  VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3
+  "Enable the opt-in OmniSubOperator aggregate v3 provider integration." OFF)
+option(
+  OMNI_SUBOP_ENABLE_AGGREGATE_V3
+  "Acceptance-matrix alias for VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3." OFF)
+if(OMNI_SUBOP_ENABLE_AGGREGATE_V3)
+  set(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3 ON CACHE BOOL
+      "Enable the opt-in OmniSubOperator aggregate v3 provider integration." FORCE)
+endif()
+
+set(
+  OMNI_SUBOP_SOURCE_DIR
+  "${CMAKE_CURRENT_SOURCE_DIR}/../OmniSubOperator"
+  CACHE PATH "Path to the OmniSubOperator checkout used for aggregate v3 headers.")
+set(
+  OMNI_SUBOP_INSTALL_PREFIX
+  ""
+  CACHE PATH "Installed OmniSubOperator prefix. Overrides OMNI_SUBOP_SOURCE_DIR headers.")
+if(OMNI_SUBOP_INSTALL_PREFIX)
+  set(OMNI_SUBOP_INCLUDE_DIR "${OMNI_SUBOP_INSTALL_PREFIX}/include" CACHE PATH
+      "Directory containing the omni_subop aggregate v3 headers." FORCE)
+else()
+  set(OMNI_SUBOP_INCLUDE_DIR "${OMNI_SUBOP_SOURCE_DIR}/src" CACHE PATH
+      "Directory containing the omni_subop aggregate v3 headers.")
+endif()
+
+if(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3)
+  if(NOT EXISTS "${OMNI_SUBOP_INCLUDE_DIR}/omni_subop/aggregate/aggregate_v3.h")
+    message(FATAL_ERROR
+      "VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3 is ON, but ${OMNI_SUBOP_INCLUDE_DIR}/omni_subop/aggregate/aggregate_v3.h does not exist. Set OMNI_SUBOP_SOURCE_DIR or OMNI_SUBOP_INSTALL_PREFIX.")
+  endif()
+endif()
+
 option(VELOX_BUILD_TEST_UTILS "Builds Velox test utilities" OFF)
 option(VELOX_BUILD_VECTOR_TEST_UTILS "Builds Velox vector test utilities" OFF)
 option(VELOX_BUILD_PYTHON_PACKAGE "Builds Velox Python bindings" OFF)

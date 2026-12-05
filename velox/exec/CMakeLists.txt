@@ -11,10 +11,22 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
+set(OMNI_SUBOP_AGGREGATE_V3_LINK_LIBRARIES)
+if(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3)
+  set(OMNI_SUBOP_AGGREGATE_V3_LINK_LIBRARIES ${CMAKE_DL_LIBS})
+endif()
+if(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3)
+  set(OMNI_SUBOP_AGGREGATE_V3_SOURCE OmniSubOpAggregateV3.cpp)
+else()
+  set(OMNI_SUBOP_AGGREGATE_V3_SOURCE)
+endif()
+
 velox_add_library(
   velox_exec
   AddressableNonNullValueList.cpp
   Aggregate.cpp
+  ${OMNI_SUBOP_AGGREGATE_V3_SOURCE}
   AggregateCompanionAdapter.cpp
   AggregateCompanionSignatures.cpp
   AggregateFunctionRegistry.cpp
@@ -108,7 +120,23 @@ velox_link_libraries(
   velox_common_base
   velox_test_util
   velox_arrow_bridge
-  velox_common_compression)
+  velox_common_compression
+  ${OMNI_SUBOP_AGGREGATE_V3_LINK_LIBRARIES})
+
+if(VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3)
+  if(VELOX_MONO_LIBRARY)
+    set(OMNI_SUBOP_EXEC_TARGET velox)
+  else()
+    set(OMNI_SUBOP_EXEC_TARGET velox_exec)
+  endif()
+  target_include_directories(${OMNI_SUBOP_EXEC_TARGET} PRIVATE ${OMNI_SUBOP_INCLUDE_DIR})
+  target_compile_definitions(${OMNI_SUBOP_EXEC_TARGET} PRIVATE VELOX_ENABLE_OMNI_SUBOP_AGGREGATE_V3=1)
+  if(VELOX_BUILD_TESTING)
+    target_compile_definitions(
+        ${OMNI_SUBOP_EXEC_TARGET}
+        PRIVATE VELOX_OMNI_SUBOP_AGGREGATE_V3_TESTING=1)
+  endif()
+endif()
 
 velox_add_library(velox_cursor Cursor.cpp)
 velox_link_libraries(

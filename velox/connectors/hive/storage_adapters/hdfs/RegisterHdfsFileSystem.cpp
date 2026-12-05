@@ -34,16 +34,19 @@ hdfsFileSystemGenerator() {
   static auto filesystemGenerator = [](std::shared_ptr<const config::ConfigBase>
                                            properties,
                                        std::string_view filePath) {
-    static folly::ConcurrentHashMap<std::string, std::shared_ptr<FileSystem>>
-        filesystems;
+    // This cache is process-lifetime. Leaking the map avoids destroying
+    // HdfsFileSystem after libhdfs/JVM teardown, where hdfsDisconnect can call
+    // through cached JNI references into a partially shut-down JVM.
+    static auto* filesystems =
+        new folly::ConcurrentHashMap<std::string, std::shared_ptr<FileSystem>>();
     static folly::
         ConcurrentHashMap<std::string, std::shared_ptr<folly::once_flag>>
             hdfsInitiationFlags;
     HdfsServiceEndpoint endpoint =
         HdfsFileSystem::getServiceEndpoint(filePath, properties.get());
     std::string hdfsIdentity = endpoint.identity();
-    if (filesystems.find(hdfsIdentity) != filesystems.end()) {
-      return filesystems[hdfsIdentity];
+    if (filesystems->find(hdfsIdentity) != filesystems->end()) {
+      return (*filesystems)[hdfsIdentity];
     }
     std::unique_lock<std::mutex> lk(mtx, std::defer_lock);
     /// If the init flag for a given hdfs identity is not found,
@@ -62,9 +65,9 @@ hdfsFileSystemGenerator() {
         [&properties, endpoint, hdfsIdentity]() {
           auto filesystem =
               std::make_shared<HdfsFileSystem>(properties, endpoint);
-          filesystems.insert(hdfsIdentity, filesystem);
+          filesystems->insert(hdfsIdentity, filesystem);
         });
-    return filesystems[hdfsIdentity];
+    return (*filesystems)[hdfsIdentity];
   };
   return filesystemGenerator;
 }
